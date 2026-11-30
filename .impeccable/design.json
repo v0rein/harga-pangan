@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-30T20:20:43+00:00",
+  "generatedAt": "2026-11-30T20:26:37+00:00",
   "title": "Design System: Harga Pangan",
   "extensions": {
     "colorMeta": {
@@ -589,7 +589,7 @@
   ],
   "narrative": {
     "northStar": "The Data Desk",
-    "overview": "A newspaper's data desk at the moment a story is filed. The page opens with a double-ruled masthead and a serif headline. Before any chart, it says the number in a full sentence: \"Pembeli membayar 14,8% lebih mahal daripada harga yang diterima produsen.\" The evidence comes after the claim, as it would in a print lede. A journalist on deadline should be able to lift a figure and its source line without reading anything else.\n\nThe density is that of a well-set data page, not an app. Corners are square, borders are drawn in ink, and figures sit in tabular columns. The interface reads as print: controls look like parts of a ruled page, not floating widgets. The two themes are one cool green family, inverted. By day it is pale green-grey paper with near-black green ink. By night, the default, it is deep green-black with pale green-white ink. Warm cream and beige are rejected (2026-12-01): they read as a reflexive \"tasteful\" default rather than a choice.\n\nHonesty is a visual property here. A day with no survey is drawn as a gap, not bridged. A region whose producer price is not representative is hatched and labelled, never removed. The system's look is built to show what the data does and does not say.",
+    "overview": "A newspaper's data desk at the moment a story is filed. The page opens with a double-ruled masthead and a serif headline. Before any chart, it says the number in a full sentence: \"Pembeli membayar 14,8% lebih mahal daripada harga yang diterima produsen.\" The evidence comes after the claim, as it would in a print lede. A journalist on deadline should be able to lift a figure and its source line without reading anything else.\n\nThe density is that of a well-set data page, not an app. Corners are square, borders are drawn in ink, and figures sit in tabular columns. The interface reads as print: controls look like parts of a ruled page, not floating widgets. The two themes are one cool green family, inverted. By day it is pale green-grey paper with near-black green ink; by night, deep green-black with pale green-white ink. The reader's system preference decides which, and a masthead toggle overrides it. Warm cream and beige are rejected (2026-12-01): they read as a reflexive \"tasteful\" default rather than a choice.\n\nHonesty is a visual property here. A day with no survey is drawn as a gap, not bridged. A region whose producer price is not representative is hatched and labelled, never removed. The system's look is built to show what the data does and does not say.",
     "keyCharacteristics": [
       "Sentence first, chart second: every view leads with the figure stated in words.",
       "Square everything (0px radius) with ink borders, like a ruled print page.",
