@@ -2,22 +2,22 @@
 :root {
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
-  --bg: #f7f2e8;
-  --surface: #fffdf8;
-  --ink: #1d1a16;
-  --muted: #5e564b;
-  --line: #d9cfbd;
+  --bg: #e9f1ec;
+  --surface: #f7fbf8;
+  --ink: #14211b;
+  --muted: #47564d;
+  --line: #b4c7bb;
   --retail: #b93a14;
   --producer: #0b6b5d;
   --modern: #6b3fa0;
   --wholesale: #8a5a00;
   --focus: #1b4fd8;
-  --warn-bg: #fbefd2;
-  --warn-ink: #6d4300;
-  --warn-line: #b27a1a;
+  --warn-bg: #fff1b8;
+  --warn-ink: #5a3a00;
+  --warn-line: #a06800;
   --bad: #a8320f;   /* gap widening */
   --good: #0b6b5d;  /* gap narrowing */
-  --sel: #efe6d2;
+  --sel: #d9e7de;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
