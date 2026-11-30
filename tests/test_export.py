@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tempfile
 
-from hp.export import ATTRIBUTION, export
+from hp.export import ATTRIBUTION, export, main as export_main
 from hp.spread import build_dims, build_spread
 from test_spread import add, fresh, refs
 
@@ -197,6 +197,39 @@ def test_atomic_no_tmp_left():
         t, out = run(con)
         with t:
             assert sorted(f.name for f in out.iterdir()) == ["index.json", "spread_com_7.json"], list(out.iterdir())
+
+def _dump_state(con, d, names):
+    for n in names:
+        con.execute(f"COPY {n} TO '{(Path(d) / (n + '.parquet')).as_posix()}' (FORMAT parquet)")
+
+def test_cli_main_writes_index():
+    tmp, con = fresh()
+    with tmp:
+        pair(con, LATEST, 150, 100)
+        build_dims(con, refs())
+        build_spread(con)
+        with tempfile.TemporaryDirectory() as d:
+            _dump_state(con, d, ("spread", "dim_commodity", "dim_region"))
+            out = Path(d) / "out"
+            export_main(["--state", d, "--out", str(out)])
+            assert load(out, "index.json")["updated"] == "2026-11-27"
+            assert (out / "spread_com_7.json").exists()
+
+def test_cli_main_missing_parquet_exits_nonzero():
+    tmp, con = fresh()
+    with tmp:
+        pair(con, LATEST, 150, 100)
+        build_dims(con, refs())
+        build_spread(con)
+        with tempfile.TemporaryDirectory() as d:
+            _dump_state(con, d, ("spread", "dim_commodity"))  # dim_region absent
+            out = Path(d) / "out"
+            try:
+                export_main(["--state", d, "--out", str(out)])
+                assert False, "main succeeded with a missing parquet"
+            except SystemExit as e:
+                assert e.code not in (0, None) and "dim_region.parquet" in str(e.code), e.code
+            assert not out.exists()
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

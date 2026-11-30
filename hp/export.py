@@ -1,6 +1,8 @@
 """Dashboard JSON export: national + province only. Kota rows (region_level 2) stay in the Parquet download."""
+import argparse
 import json
 import os
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -72,3 +74,25 @@ def export(con, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     for name in sorted(docs, key=lambda n: n == "index.json"):  # index last: it only lists files that exist
         _write(out / name, docs[name])
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(prog="hp.export", description="Write dashboard JSON from derived state Parquet.")
+    ap.add_argument("--state", required=True, type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    a = ap.parse_args(argv)
+    tables = ("spread", "dim_commodity", "dim_region")
+    missing = [f"{a.state / (t + '.parquet')}" for t in tables if not (a.state / f"{t}.parquet").is_file()]
+    if missing:
+        sys.exit(f"hp.export: missing {', '.join(missing)}")
+    import duckdb
+    con = duckdb.connect(":memory:")
+    for t in tables:
+        f = (a.state / f"{t}.parquet").as_posix().replace("'", "''")
+        con.execute(f"CREATE TABLE {t} AS SELECT * FROM read_parquet('{f}')")
+    try:
+        export(con, a.out)
+    except RuntimeError as e:
+        sys.exit(f"hp.export: {e}")
+
+if __name__ == "__main__":
+    main()

@@ -6,14 +6,14 @@ on:
 concurrency:
   group: pipeline   # daily and monthly both rewrite the same Release state
   cancel-in-progress: false
-permissions:
-  contents: write   # gh release create/upload
 env:
   GH_TOKEN: ${{ github.token }}
 jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: write   # gh release create/upload
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,11 +21,23 @@ jobs:
       - uses: ./.github/actions/run-pipeline
         with:
           kind: daily
-      # TODO(Task 7): site build + deploy. Reached only when the pipeline succeeded (a failed run fails the job above).
-      # Needs job-level `permissions: {contents: write, pages: write, id-token: write}` and
-      # `environment: {name: github-pages, url: ${{ steps.deploy.outputs.page_url }}}`.
-      # - run: python -m hp.export --state data/state --out site/data
-      # - uses: actions/upload-pages-artifact@v3
-      #   with: {path: site}
-      # - id: deploy
-      #   uses: actions/deploy-pages@v4
+      # Every step below runs only if all steps above succeeded (implicit success()): a failed
+      # pipeline run or failed push fails the job before reaching here.
+      - name: Export dashboard JSON
+        run: python -m hp.export --state data/state --out site/data
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+  deploy:
+    needs: run   # default if: success(): skipped when `run` failed or was cancelled
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write      # create the Pages deployment
+      id-token: write   # OIDC proof the deployment comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
