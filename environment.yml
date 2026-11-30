@@ -1,0 +1,5 @@
+name: harga-pangan
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  - python-duckdb
