@@ -11,7 +11,7 @@ runs:
       with:
         python-version: '3.12'
     - shell: bash
-      run: pip install duckdb
+      run: pip install duckdb==2.0.1
     - shell: bash
       run: scripts/sync.sh pull
     # continue-on-error: the step "fails" (outcome=failure) but the job goes on, so the next steps can
@@ -29,8 +29,8 @@ runs:
       shell: bash
       run: scripts/sync.sh push --run-log-only
     - name: Fail job (run failed)
-      if: steps.run.outcome == 'failure'
+      if: always() && steps.run.outcome == 'failure'
       shell: bash
       run: |
-        echo "::error::hp.cli ${{ inputs.kind }} failed (1 = DQ failed, 2 = error/source failure); see step log. run_log uploaded, data untouched."
+        echo "::error::hp.cli ${{ inputs.kind }} failed (1 = DQ failed, 2 = error/source failure); see step log. data release untouched; run_log upload attempted."
         exit 1

@@ -5,6 +5,8 @@
 # `data` release: six state Parquet files. `raw` release: raw-YYYY-MM.tar.gz.
 # Env: SYNC_ROOT (default: repo root), GH_REPO / GH_TOKEN (read by gh).
 set -euo pipefail
+# command substitutions must not swallow die/errexit (bash clears -e in them by default)
+shopt -s inherit_errexit 2>/dev/null || true
 
 ROOT=${SYNC_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 STATE=$ROOT/data/state
@@ -15,65 +17,94 @@ NOTES="Source: PIHPS Bank Indonesia. Unofficial redistribution; not affiliated. 
 
 die() { echo "sync.sh: $*" >&2; exit 1; }
 
-# Asset names of a release, one per line. A missing release yields nothing; any other gh error is fatal.
-assets() {
-  local out
-  if ! out=$(gh release view "$1" --json assets -q '.assets[].name' 2>&1); then
-    case $out in
-      *"release not found"*|*"not found"*) return 0 ;;
-      *) die "gh release view $1: $out" ;;
-    esac
-  fi
-  [ -z "$out" ] || printf '%s\n' "$out"
+# Release id for a tag: prints the id, prints nothing on a confirmed 404, dies on anything else
+# (auth, network, 5xx, unparsable). Never guess "absent" from error text.
+release_id() {
+  local out status
+  out=$(gh api -i "repos/{owner}/{repo}/releases/tags/$1" 2>/dev/null) || true
+  status=$(printf '%s
+' "$out" | head -n1 | tr -d '' | awk '{print $2}')
+  case $status in
+    200) gh api "repos/{owner}/{repo}/releases/tags/$1" --jq .id ;;
+    404) return 0 ;;
+    *) die "release lookup for tag '$1' failed (HTTP ${status:-none}); refusing to guess" ;;
+  esac
 }
 
+# All asset names of a release id, paginated (`gh release view --json assets` may cap at 100).
+list_assets() { gh api --paginate "repos/{owner}/{repo}/releases/$1/assets?per_page=100" --jq '.[].name'; }
+
+# Id of a release, creating it first only if the lookup confirmed 404.
 ensure_release() { # tag title
-  gh release view "$1" >/dev/null 2>&1 \
-    || gh release create "$1" --title "$2" --notes "$NOTES" --latest=false
+  local id
+  id=$(release_id "$1") || exit 1
+  if [ -z "$id" ]; then
+    gh release create "$1" --title "$2" --notes "$NOTES" --latest=false >/dev/null
+    id=$(release_id "$1") || exit 1
+    [ -n "$id" ] || die "created release '$1' but cannot look it up"
+  fi
+  printf '%s
+' "$id"
 }
+
+valid_month() { [[ $1 =~ ^[0-9]{4}-[0-9]{2}$ ]]; }
 
 pull() {
-  local names m
+  local id names f m rid rnames
   mkdir -p "$STATE" "$RAW"
-  names=$(assets data)
-  if [ -n "$names" ]; then
-    gh release download data --pattern '*' --clobber --dir "$STATE"
-  else
-    echo "pull: no data assets yet (first run)"
-  fi
+  # The data release must be seeded (local `sync.sh push`) before CI runs: an empty or partial state
+  # would give DQ no baseline and the next push would publish a short dataset.
+  id=$(release_id data)
+  [ -n "$id" ] || die "release 'data' does not exist; seed it first with a local 'scripts/sync.sh push'"
+  names=$(list_assets "$id")
+  for f in "${STATE_FILES[@]}"; do
+    grep -qxF "$f.parquet" <<<"$names"       || die "release 'data' lacks $f.parquet; seed it first with a local 'scripts/sync.sh push'"
+  done
+  gh release download data --pattern '*.parquet' --clobber --dir "$STATE"
   m=$(date -u +%Y-%m)
-  if assets raw | grep -qxF "raw-$m.tar.gz"; then
-    gh release download raw --pattern "raw-$m.tar.gz" --clobber --dir "$RAW"
-    tar -xzf "$RAW/raw-$m.tar.gz" -C "$RAW"
-    rm -f "$RAW/raw-$m.tar.gz"
+  rid=$(release_id raw)
+  if [ -n "$rid" ]; then
+    rnames=$(list_assets "$rid")
+    if grep -qxF "raw-$m.tar.gz" <<<"$rnames"; then
+      gh release download raw --pattern "raw-$m.tar.gz" --clobber --dir "$RAW"
+      tar -xzf "$RAW/raw-$m.tar.gz" -C "$RAW"
+      rm -f "$RAW/raw-$m.tar.gz"
+    else
+      echo "pull: no raw-$m.tar.gz yet"
+    fi
   else
-    echo "pull: no raw-$m.tar.gz yet"
+    echo "pull: no raw release yet"
   fi
   touch "$MARK"
 }
 
 push() {
-  local only_log=0 months=() d m f tmp have
+  local only_log=0 months=() d m f tmp have did rid
   while [ $# -gt 0 ]; do
     case $1 in
       --run-log-only) only_log=1 ;;
-      --month) [ $# -ge 2 ] || die "--month needs YYYY-MM"; months+=("$2"); shift ;;
+      --month)
+        [ $# -ge 2 ] || die "--month needs YYYY-MM"
+        valid_month "$2" || die "--month must match YYYY-MM, got '$2'"
+        months+=("$2"); shift ;;
       *) die "unknown push arg: $1" ;;
     esac
     shift
   done
 
   if [ "$only_log" = 1 ]; then
+    # Never creates `data`: a release holding only run_log would look seeded.
     if [ ! -s "$STATE/run_log.parquet" ]; then
       echo "push: no run_log.parquet, nothing to record" >&2
       return 0
     fi
-    ensure_release data "data (rolling state)"
+    did=$(release_id data)
+    [ -n "$did" ] || die "release 'data' does not exist; run_log not uploaded"
     gh release upload data "$STATE/run_log.parquet" --clobber
     return 0
   fi
 
-  # Guard: never publish an empty dataset.
+  # Guard: never publish an empty dataset. Only a full push passing this may create `data`.
   [ -s "$STATE/price.parquet" ] || die "refusing to push: $STATE/price.parquet missing or empty"
   for f in "${STATE_FILES[@]}"; do
     [ -s "$STATE/$f.parquet" ] || die "refusing to push: $STATE/$f.parquet missing or empty"
@@ -84,25 +115,27 @@ push() {
   if [ ${#months[@]} -eq 0 ] && [ -d "$RAW" ]; then
     for d in "$RAW"/????-??; do
       [ -d "$d" ] || continue
+      valid_month "$(basename "$d")" || continue
       if [ ! -e "$MARK" ] || [ -n "$(find "$d" -type f -newer "$MARK" -print -quit)" ]; then
         months+=("$(basename "$d")")
       fi
     done
   fi
 
-  ensure_release raw "raw responses"
-  ensure_release data "data (rolling state)"
+  rid=$(ensure_release raw "raw responses")
+  did=$(ensure_release data "data (rolling state)")
+  have=$(list_assets "$rid")   # paginated; a failure here aborts before any upload
 
   tmp=$(mktemp -d)
   trap "rm -rf '$tmp'" EXIT
-  have=$(assets raw)
   # Raw first, state last: a failure midway leaves the published state untouched and a rerun redoes the rest.
   for m in ${months[@]+"${months[@]}"}; do
     [ -d "$RAW/$m" ] || die "no raw folder for month $m"
     # Merge into the remote tarball: this run may hold only part of a month (daily touches last month's
-    # folder, monthly touches 13), so a plain re-tar would clobber older files.
+    # folder, monthly touches 13), so a plain re-tar would clobber older files. `have` is the complete
+    # paginated listing, so absence here is real; a failed download dies (set -e) instead of clobbering.
     mkdir -p "$tmp/$m.work/$m"
-    if printf '%s\n' "$have" | grep -qxF "raw-$m.tar.gz"; then
+    if grep -qxF "raw-$m.tar.gz" <<<"$have"; then
       mkdir -p "$tmp/dl"
       gh release download raw --pattern "raw-$m.tar.gz" --clobber --dir "$tmp/dl"
       tar -xzf "$tmp/dl/raw-$m.tar.gz" -C "$tmp/$m.work"
@@ -113,6 +146,10 @@ push() {
     gh release upload raw "$tmp/raw-$m.tar.gz" --clobber
   done
 
+  # ponytail: not atomic. Assets are replaced one by one; a mid-upload failure can leave a missing
+  # price.parquet or new price next to a stale price_revision/spread (mixed generations). A missing
+  # price.parquet or other state file now stops the next `pull` (it requires all six) instead of
+  # publishing a short dataset. Upgrade: a versioned release per run plus a pointer asset.
   for f in "${STATE_FILES[@]}"; do
     gh release upload data "$STATE/$f.parquet" --clobber
   done
