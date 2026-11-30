@@ -1,0 +1,36 @@
+name: run-pipeline
+description: Pull state from Releases, run `hp.cli <kind>`, publish only on success, always record run_log.
+inputs:
+  kind:
+    description: daily | monthly
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - shell: bash
+      run: pip install duckdb
+    - shell: bash
+      run: scripts/sync.sh pull
+    # continue-on-error: the step "fails" (outcome=failure) but the job goes on, so the next steps can
+    # upload run_log. The final step turns that into a red job.
+    - id: run
+      continue-on-error: true
+      shell: bash
+      run: python -m hp.cli "${{ inputs.kind }}" --state data/state --raw data/raw
+    - name: Publish (exit 0 only)
+      if: steps.run.outcome == 'success'
+      shell: bash
+      run: scripts/sync.sh push
+    - name: Publish run_log only (run failed)
+      if: steps.run.outcome == 'failure'
+      shell: bash
+      run: scripts/sync.sh push --run-log-only
+    - name: Fail job (run failed)
+      if: steps.run.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::error::hp.cli ${{ inputs.kind }} failed (1 = DQ failed, 2 = error/source failure); see step log. run_log uploaded, data untouched."
+        exit 1
