@@ -149,15 +149,43 @@ def test_dim_region():
         assert con.execute("SELECT count(*) FROM dim_commodity").fetchone()[0] == 8  # 4 tiers x 2
 
 
-def test_dim_region_unknown_province_raises():
+def test_dim_region_unknown_province_falls_back():
+    """`price` is history, `refs` is live: a dropped province must not kill the run."""
     tmp, con = fresh()
     with tmp:
         add(con, 1, 100, region="99", level=1)
-        try:
-            build_dims(con, refs())
-        except ValueError:
-            return
-        raise AssertionError("expected ValueError")
+        add(con, 1, 100, region="99/Kota Hilang", level=2)
+        build_dims(con, refs())
+        assert con.execute("SELECT region_id, name, province_id FROM dim_region ORDER BY region_id"
+                           ).fetchall() == [("99", "99", 99), ("99/Kota Hilang", "Kota Hilang", 99)]
+
+
+def test_optional_tiers_need_every_join_key():
+    """A tier-2/3 row differing in date, region or commodity must not land in this row's spread."""
+    tmp, con = fresh()
+    with tmp:
+        add(con, 1, 38600)
+        add(con, 4, 29600)
+        add(con, 2, 11111, d=D2)                         # right region+commodity, wrong date
+        add(con, 2, 22222, region="16", level=1)          # right date+commodity, wrong region
+        add(con, 2, 33333, c="com_8")                     # right date+region, wrong commodity
+        add(con, 3, 44444, d=D2)
+        add(con, 3, 55555, region="16", level=1)
+        add(con, 3, 66666, c="com_8")
+        build(con)
+        rows = con.execute("SELECT region_id, commodity_id, modern, wholesale FROM spread "
+                           "WHERE date = ? ORDER BY ALL", [D1]).fetchall()
+        assert rows == [("0", "com_7", None, None)], rows
+
+
+def test_withdrawn_wholesale_excluded():
+    tmp, con = fresh()
+    with tmp:
+        add(con, 1, 38600)
+        add(con, 4, 29600)
+        add(con, 3, 32000, withdrawn=True)
+        build(con)
+        assert con.execute("SELECT wholesale FROM spread").fetchall() == [(None,)]
 
 
 def test_spread_requires_dims():

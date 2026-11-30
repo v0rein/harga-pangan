@@ -42,9 +42,11 @@ def build_dims(con, refs: dict) -> None:
             rows.append((region_id, 0, "Semua Provinsi", None))
             continue
         pid, _, kota = region_id.partition("/")  # first "/" only: kota names may contain one
-        if int(pid) not in provinces:
-            raise ValueError(f"province id {pid} (region {region_id!r}) not in refs")
-        rows.append((region_id, level, provinces[int(pid)] if level == 1 else kota, int(pid)))
+        # `price` is accumulated history, `refs` is live: a province BI later drops or renames must not
+        # kill every run over a label. Fall back to the id; a genuinely unknown province fails earlier,
+        # in parse_grid, which rejects a name absent from the province map.
+        name = kota if level == 2 else provinces.get(int(pid), pid)
+        rows.append((region_id, level, name, int(pid)))
     con.execute(_DIM_REGION)
     con.executemany("INSERT INTO dim_region VALUES (?, ?, ?, ?)", rows)
 
