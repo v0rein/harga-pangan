@@ -139,9 +139,11 @@
     if (!c.paired) {
       $('view').innerHTML = '<section class="hero"><h2>' + esc(c.name) + '</h2>' +
         '<p class="empty">Tidak ada pembanding produsen untuk komoditas ini. Harga produsen tidak disurvei, jadi tidak ada selisih yang bisa dihitung.</p></section>';
+      announce(c.name + ': tidak ada pembanding produsen.');
       return;
     }
     $('view').innerHTML = '<p class="empty">Memuat ' + esc(c.name) + '…</p>';
+    announce('Memuat ' + c.name + '.');
     var p = cache[id] ? Promise.resolve(cache[id]) : getJSON('spread_' + id + '.json').then(function (j) {
       if (!j || !Array.isArray(j.national) || !Array.isArray(j.provinces) || !j.province_series) throw new Error('spread_' + id + '.json: bentuk tidak dikenal');
       return (cache[id] = j);
@@ -172,6 +174,10 @@
     var c = cur.c, sp = cur.sp, nat = sp.national, unit = c.denomination || 'kg';
     var li = lastBoth(nat, 1, 2), last = li >= 0 ? nat[li] : null;
     var html = '';
+    // One short line for screen readers: the headline figure, never the whole view.
+    var said = !last ? c.name + ': belum ada data eceran dan produsen sekaligus.'
+      : last[1] >= last[2] ? c.name + ': pembeli membayar ' + nf1.format((last[1] / last[2] - 1) * 100) + '% lebih mahal daripada harga produsen.'
+      : c.name + ': harga eceran nasional tercatat di bawah harga produsen.';
 
     /* hero */
     html += '<section class="hero rise" aria-labelledby="h-hero"><h2 id="h-hero">' + esc(c.name) + '</h2>';
@@ -225,6 +231,7 @@
     buildProvTable();
     renderPanel(false);
     mountCharts();
+    announce(said);
   }
 
   /* ---- national data table (built on demand) ------------------------ */
@@ -329,7 +336,7 @@
   }
 
   /* ---- province panel ----------------------------------------------- */
-  function renderPanel() {
+  function renderPanel(userPicked) {
     var box = $('prov-panel'), sp = cur.sp;
     var r = sp.provinces.filter(function (x) { return x.region_id === cur.sel; })[0];
     if (!r) {
@@ -361,7 +368,9 @@
       }).join('');
       $('prov-tbl').innerHTML = '<table class="mini"><caption class="sr">Harga ' + esc(r.name) + ' per hari, terbaru di atas.</caption><thead><tr><th scope="col">Tanggal</th><th scope="col">Eceran</th><th scope="col">Produsen</th></tr></thead><tbody>' + rows + '</tbody></table>';
     });
-    $('sr-status') && ($('sr-status').textContent = 'Menampilkan grafik ' + r.name);
+    // Only a row the user picked earns its own announcement; on a fresh commodity load the
+    // headline line from render() is the one thing worth saying, and this would overwrite it.
+    if (userPicked) announce('Menampilkan grafik ' + r.name + '.');
   }
 
   /* ---- charts ------------------------------------------------------- */
@@ -467,7 +476,9 @@
     }
 
     function size() {
-      var w = plot.clientWidth || 320;
+      // Measure the host, for the same reason the observer watches it: `plot.clientWidth` is
+      // inflated by an oversized canvas, so it can never report a width smaller than the chart.
+      var w = host.clientWidth || plot.clientWidth || 320;
       return { width: w, height: w < 520 ? 250 : 340 };
     }
     var sz = size();
@@ -514,18 +525,26 @@
       u.setScale('x', days ? { min: Math.max(xs[0], max - days * 86400), max: max } : { min: xs[0], max: max });
     });
 
+    // Observe the host, not `plot`: an oversized canvas props `plot` open at its own width, so
+    // shrinking the viewport never changes it and the chart stays too wide (320px phone: 350px page).
+    // The host is laid out by the page, so it always reports the width actually available.
     var ro = typeof ResizeObserver === 'function' ? new ResizeObserver(function () {
       var s2 = size(); if (s2.width !== u.width || s2.height !== u.height) u.setSize(s2);
     }) : null;
-    if (ro) ro.observe(plot);
+    if (ro) ro.observe(host);
 
     return { destroy: function () { if (ro) ro.disconnect(); u.destroy(); } };
   }
 
-  /* status line for screen readers */
+  /* status line for screen readers: the only live region on the page */
   var live = document.createElement('div');
   live.id = 'sr-status'; live.className = 'sr'; live.setAttribute('role', 'status');
   document.body.appendChild(live);
+  function announce(text) {
+    // Clear first so repeating the same sentence (re-picking a commodity) is announced again.
+    live.textContent = '';
+    setTimeout(function () { live.textContent = text; }, 50);
+  }
 
   loadIndex();
 })();
