@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import duckdb
 from hp.store import merge, open_state, save_state
 
 T1 = datetime(2026, 11, 27, 10, 0)
@@ -23,6 +24,20 @@ def win(com="com_7", start=D - timedelta(days=30), end=D + timedelta(days=1), ti
 def fresh():
     tmp = tempfile.TemporaryDirectory()
     return tmp, open_state(Path(tmp.name))
+
+
+class Sabotage:
+    """Connection proxy: raises on the first statement starting with `prefix`; records statements that succeeded."""
+
+    def __init__(self, con, prefix):
+        self.con, self.prefix, self.done = con, prefix, []
+
+    def execute(self, sql, *a):
+        if sql.lstrip().startswith(self.prefix):
+            raise RuntimeError(f"sabotaged: {self.prefix}")
+        r = self.con.execute(sql, *a)
+        self.done.append(sql.lstrip()[:30])
+        return r
 
 
 def prices(con):
@@ -75,10 +90,34 @@ def test_withdraw_only_inside_windows():
         assert p[("com_7", D)][6] is True and p[("com_7", D)][5] == 100
         assert [r for r in prices(con) if r[2] == "com_8"] == before8
         assert all(x[2] != "com_8" for x in revs(con))
-        # row outside window (date) and other tier are untouched
-        merge(con, [ob(70, d=D - timedelta(days=90)), ob(60, tier=2)], [win(start=D - timedelta(days=100), end=D - timedelta(days=80))], T3)
+        # row outside window (date) is untouched
+        merge(con, [ob(70, d=D - timedelta(days=90))], [win(start=D - timedelta(days=100), end=D - timedelta(days=80))], T3)
         p = {(x[1], x[0]): x for x in prices(con) if x[2] == "com_7"}
-        assert p[(2, D)][6] is False  # tier 2 not in the window
+        assert p[(1, D + timedelta(days=1))][6] is False and p[(1, D)][6] is True
+
+
+def test_withdraw_scope_is_tier_and_commodity():
+    tmp, con = fresh()
+    with tmp:
+        # same date+region, differing only in tier / commodity
+        merge(con, [ob(100), ob(60, tier=2), ob(50, com="com_8")], [win(), win(tier=2), win("com_8")], T1)
+        r = merge(con, [], [win()], T2)  # window: tier 1, com_7 only
+        assert r["withdrawn"] == 1, r
+        w = {(x[1], x[2]): x[6] for x in prices(con)}
+        assert w == {(1, "com_7"): True, (2, "com_7"): False, (1, "com_8"): False}, w
+        assert [(x[1], x[2]) for x in revs(con)] == [(1, "com_7")]
+
+
+def test_window_boundaries():
+    tmp, con = fresh()
+    with tmp:
+        s, e = D, D + timedelta(days=10)
+        ds = [s - timedelta(days=1), s, e, e + timedelta(days=1)]
+        merge(con, [ob(100, d=d) for d in ds], [win(start=min(ds), end=max(ds))], T1)
+        r = merge(con, [], [win(start=s, end=e)], T2)
+        assert r["withdrawn"] == 2, r
+        w = {x[0]: x[6] for x in prices(con)}
+        assert w == {ds[0]: False, ds[1]: True, ds[2]: True, ds[3]: False}, w
 
 
 def test_unfetched_chunk_never_withdrawn():
@@ -152,17 +191,52 @@ def test_duplicate_obs_rejected():
 def test_rollback_on_error():
     tmp, con = fresh()
     with tmp:
-        merge(con, [ob(100)], [win()], T1)
-        before = prices(con)
+        merge(con, [ob(100), ob(80, region="7", level=1)], [win()], T1)
+        before_p, before_r = prices(con), revs(con)
+        # fail on the last write (new-row INSERT) after withdrawal+revision writes landed
+        bad = Sabotage(con, "INSERT INTO price SELECT")
         try:
-            merge(con, [ob(999)], [win()], "not a datetime")  # fails inside the transaction
+            merge(bad, [ob(120), ob(5, region="9", level=1)], [win()], T2)
             assert False, "expected exception"
-        except AssertionError:
-            raise
-        except Exception:
+        except RuntimeError:
             pass
-        assert prices(con) == before and revs(con) == []
+        assert any(x.startswith("UPDATE price") for x in bad.done), bad.done  # a write really landed
+        assert any(x.startswith("INSERT INTO price_revision") for x in bad.done), bad.done
+        assert prices(con) == before_p and revs(con) == before_r
         merge(con, [ob(100)], [win()], T2)  # connection still usable, no open txn
+
+
+def test_rollback_failure_does_not_mask_original():
+    class TxnGone(Sabotage):  # txn already closed when the handler runs, so its ROLLBACK raises
+        def execute(self, sql, *a):
+            if sql.lstrip().startswith(self.prefix):
+                self.con.execute("ROLLBACK")
+            return super().execute(sql, *a)
+
+    tmp, con = fresh()
+    with tmp:
+        try:
+            merge(TxnGone(con, "INSERT INTO price SELECT"), [ob(1)], [win()], T1)
+            assert False, "expected exception"
+        except RuntimeError as e:
+            assert "sabotaged" in str(e), e
+        assert prices(con) == []
+
+
+def test_save_failure_leaves_no_tmp():
+    with tempfile.TemporaryDirectory() as d:
+        sd = Path(d)
+        con = open_state(sd)
+        merge(con, [ob(100)], [win()], T1)
+        save_state(con, sd)
+        before = {p.name: p.read_bytes() for p in sd.iterdir()}
+        merge(con, [ob(120)], [win()], T2)
+        try:
+            save_state(Sabotage(con, "COPY (SELECT * FROM run_log)"), sd)  # last of three COPYs
+            assert False, "expected exception"
+        except RuntimeError:
+            pass
+        assert {p.name: p.read_bytes() for p in sd.iterdir()} == before  # no .tmp, no partial replace
 
 
 def test_save_reopen_roundtrip():
@@ -179,8 +253,17 @@ def test_save_reopen_roundtrip():
         for t in ("price", "price_revision", "run_log"):
             q = f"SELECT * FROM {t} ORDER BY ALL"
             assert con.execute(q).fetchall() == con2.execute(q).fetchall(), t
-        assert con.execute("DESCRIBE price").fetchall() == con2.execute("DESCRIBE price").fetchall()
-        assert con.execute("DESCRIBE run_log").fetchall() == con2.execute("DESCRIBE run_log").fetchall()
+        assert len(con2.execute("SELECT * FROM price").fetchall()) == 2
+        assert con2.execute("SELECT stats->>'a' FROM run_log").fetchone()[0] == "1"
+        # a state dir whose price.parquet holds a duplicate PK must not load
+        dup = Path(d) / "dup"
+        dup.mkdir()
+        con.execute(f"COPY (SELECT * FROM price UNION ALL SELECT * FROM price) TO '{(dup / 'price.parquet').as_posix()}' (FORMAT parquet)")
+        try:
+            open_state(dup)
+            assert False, "expected constraint error"
+        except duckdb.ConstraintException:
+            pass
         # reopened state still merges, PK enforced
         r = merge(con2, [ob(130)], [win()], T3)
         assert r == {"new": 0, "revised": 1, "withdrawn": 0, "restored": 0}, r

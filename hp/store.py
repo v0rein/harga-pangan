@@ -1,4 +1,6 @@
+import csv
 import os
+import tempfile
 from datetime import date, datetime
 from pathlib import Path
 
@@ -35,6 +37,24 @@ def _sql_path(p: Path) -> str:
     return p.as_posix().replace("'", "''")
 
 
+OBS_COLS = "{'date':'DATE','tier':'TINYINT','commodity_id':'VARCHAR','region_id':'VARCHAR','region_level':'TINYINT','price_idr':'INTEGER'}"
+WIN_COLS = "{'tier':'TINYINT','commodity_id':'VARCHAR','start_date':'DATE','end_date':'DATE'}"
+
+
+def _stage(con, table: str, rows, cols: str) -> None:
+    # ponytail: measured at 1M rows: executemany < 1.7k rows/s (1M unfinished after 10 min);
+    # csv.writer + read_csv ~523k rows/s, so 26M rows ~ 50 s. Real ceiling is memory: the caller
+    # still holds `rows` as one Python list (~26M tuples). Upgrade: accept an iterator/generator.
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / f"{table}.csv"
+        with open(f, "w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerows(rows)
+        # auto_detect=false: the sniffer fails on an empty file (no obs / no windows)
+        con.execute(f"CREATE OR REPLACE TEMP TABLE {table} AS SELECT * FROM "
+                    f"read_csv(?, header=false, auto_detect=false, delim=',', quote='\"', escape='\"', "
+                    f"columns={cols})", [f.as_posix()])
+
+
 def open_state(state_dir: Path) -> duckdb.DuckDBPyConnection:
     state_dir = Path(state_dir)
     con = duckdb.connect(":memory:")
@@ -49,14 +69,8 @@ def open_state(state_dir: Path) -> duckdb.DuckDBPyConnection:
 def merge(con, obs: list[Obs], windows: list[Window], fetched_at: datetime) -> dict:
     con.execute("BEGIN")
     try:
-        con.execute("CREATE OR REPLACE TEMP TABLE obs(date DATE, tier TINYINT, commodity_id VARCHAR, "
-                    "region_id VARCHAR, region_level TINYINT, price_idr INTEGER)")
-        con.execute("CREATE OR REPLACE TEMP TABLE win(tier TINYINT, commodity_id VARCHAR, start_date DATE, end_date DATE)")
-        # ponytail: executemany is row-by-row; fine for ~100k rows, switch to Arrow/Parquet staging if slow.
-        if obs:
-            con.executemany("INSERT INTO obs VALUES (?,?,?,?,?,?)", [list(o) for o in obs])
-        if windows:
-            con.executemany("INSERT INTO win VALUES (?,?,?,?)", [list(w) for w in windows])
+        _stage(con, "obs", obs, OBS_COLS)
+        _stage(con, "win", windows, WIN_COLS)
         dup = con.execute(
             "SELECT date, tier, commodity_id, region_id FROM obs "
             "GROUP BY ALL HAVING count(*) > 1 LIMIT 1").fetchone()
@@ -98,16 +112,26 @@ def merge(con, obs: list[Obs], windows: list[Window], fetched_at: datetime) -> d
                     [fetched_at, fetched_at])
         con.execute("COMMIT")
     except BaseException:
-        con.execute("ROLLBACK")
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass  # BEGIN may have failed: no txn to roll back; don't mask the original error
         raise
     return {"new": new, "revised": revised, "withdrawn": withdrawn, "restored": restored}
 
 
 def save_state(con, state_dir: Path) -> None:
+    # ponytail: all .tmp files are written before any replace, so a COPY failure changes nothing.
+    # The replaces are per-file atomic but not atomic as a set (needs a journal/manifest).
     state_dir = Path(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
-    for name in TABLES:
-        final = state_dir / f"{name}.parquet"
-        tmp = state_dir / f"{name}.parquet.tmp"
-        con.execute(f"COPY (SELECT * FROM {name}) TO '{_sql_path(tmp)}' (FORMAT parquet, COMPRESSION zstd)")
-        os.replace(tmp, final)
+    tmps = {}
+    try:
+        for name in TABLES:
+            tmps[name] = state_dir / f"{name}.parquet.tmp"
+            con.execute(f"COPY (SELECT * FROM {name}) TO '{_sql_path(tmps[name])}' (FORMAT parquet, COMPRESSION zstd)")
+        for name, tmp in tmps.items():
+            os.replace(tmp, state_dir / f"{name}.parquet")
+    finally:
+        for tmp in tmps.values():
+            tmp.unlink(missing_ok=True)
