@@ -21,11 +21,11 @@
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --bg: #15120f;
-  --surface: #1e1a16;
-  --ink: #f3eee4;
-  --muted: #b5ab9b;
-  --line: #3a332b;
+  --bg: #0f1713;
+  --surface: #17211b;
+  --ink: #e6efe9;
+  --muted: #a5b5ab;
+  --line: #3a4a40;
   --retail: #ff8a5b;
   --producer: #4fd1b8;
   --modern: #b79cf0;
@@ -36,7 +36,7 @@
   --warn-line: #a47a2c;
   --bad: #ff9a72;
   --good: #4fd1b8;
-  --sel: #2a241d;
+  --sel: #22312a;
   color-scheme: dark;
 }
 
