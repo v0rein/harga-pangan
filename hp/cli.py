@@ -14,6 +14,10 @@ from hp import dq, source, spread, store
 CHUNK_DAYS_MAX = 31
 
 BACKFILL_START = date(2018, 1, 1)
+# ponytail: ceiling on price cells set aside under unknown provinces, per merge batch. A stray market row is a
+# tiny fraction; a real source restructuring sets aside most rows. Tune if BI emits more stray rows.
+SET_ASIDE_MAX = 0.01
+SET_ASIDE_LOG_MAX = 50  # run_log entries kept; set_aside_rows stays the exact total
 DERIVED = ("dim_commodity", "dim_region", "spread")
 OK, DQ_FAILED, SOURCE_FAILED = 0, 1, 2
 
@@ -110,7 +114,7 @@ def run(kind: str, today: date, state_dir: Path, raw_dir: Path) -> int:
     started = _now()
     con = None
     stats = {"windows": 0, "months": 0, "skipped_chunks": 0, "empty_windows": 0,
-             "new": 0, "revised": 0, "withdrawn": 0, "restored": 0}
+             "new": 0, "revised": 0, "withdrawn": 0, "restored": 0, "set_aside_rows": 0, "set_aside": []}
     total_rows = 0
     # backfill saves state after every month and archives raw only after that save. A resume skips archived
     # chunks, so raw must never be ahead of saved state. daily/monthly save once, at the end.
@@ -128,16 +132,26 @@ def run(kind: str, today: date, state_dir: Path, raw_dir: Path) -> int:
             stats["skipped_chunks"] += len(batch) - len(todo)
             if not todo:
                 continue
-            obs, held = [], []
+            obs, held, aside_cells = [], [], 0
             for w in todo:
                 body = source.fetch_grid(*w)
                 fetched_at = _now()
                 if not per_month:
                     _write_raw(raw_dir, w, fetched_at, body)
+                aside = []
                 try:
-                    chunk = source.parse_grid(json.loads(body), w[0], w[1], provinces)
+                    chunk = source.parse_grid(json.loads(body), w[0], w[1], provinces, aside)
                 except ValueError as ex:  # json.JSONDecodeError
                     raise source.ShapeError(f"{_stem(w)}: invalid JSON") from ex
+                if aside:
+                    cells = sum(a[2] for a in aside)
+                    aside_cells += cells
+                    stats["set_aside_rows"] += cells
+                    room = SET_ASIDE_LOG_MAX - len(stats["set_aside"])
+                    stats["set_aside"] += [{"window": _stem(w), "name": n, "level": lv, "cells": c}
+                                           for lv, n, c in aside[:max(room, 0)]]
+                    print(f"{_stem(w)} set aside {len(aside)} rows ({cells} cells): "
+                          f"{sorted({a[1] for a in aside})[:5]}", flush=True)
                 if chunk:
                     if per_month:
                         held.append((w, fetched_at, body))
@@ -151,6 +165,9 @@ def run(kind: str, today: date, state_dir: Path, raw_dir: Path) -> int:
                             f"{_stem(w)}: source returned no rows but price holds {live} live rows")
                 obs += chunk
                 print(f"t{w[0]} {w[1]} {s}..{e} rows={len(chunk)}", flush=True)
+            if aside_cells > SET_ASIDE_MAX * (len(obs) + aside_cells):
+                raise source.ShapeError(
+                    f"{s}..{e}: set aside {aside_cells} of {len(obs) + aside_cells} cells, over {SET_ASIDE_MAX:.0%}")
             for k, v in store.merge(con, obs, todo, _now()).items():
                 stats[k] += v
             total_rows += len(obs)

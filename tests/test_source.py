@@ -42,6 +42,40 @@ def test_shape_errors():
             pass
 
 
+DUM = {"data": [
+    {"no": "I", "name": "Semua Provinsi", "level": 0, "26/11/2026": "38,300", "27/11/2026": "38,400"},
+    {"no": "II", "name": "Papua Barat", "level": 1, "26/11/2026": "40,000"},
+    {"no": 1, "name": "Kota Sorong", "level": 2, "26/11/2026": "41,000"},
+    {"no": "XXXVI", "name": "Dum", "level": 1, "26/11/2026": "50,000", "27/11/2026": "50,100"},
+    {"no": 1, "name": "Dum", "level": 2, "26/11/2026": "51,000", "27/11/2026": "-", "28/11/2026": ""},
+    {"no": "III", "name": "Aceh", "level": 1, "26/11/2026": "36,000"},
+    {"no": 1, "name": "Kota Banda Aceh", "level": 2, "26/11/2026": "35,000"},
+]}
+DUM_IDS = {"Papua Barat": 34, "Aceh": 1}
+
+
+def test_unknown_province_set_aside():
+    aside = []
+    rows = parse_grid(DUM, 1, "com_11", DUM_IDS, set_aside=aside)
+    # regression: the skipped Dum province must not leave parent on Papua Barat, or Dum's kota row is
+    # silently filed as 34/Dum (misattribution)
+    assert not any(r[3] == "34/Dum" for r in rows)
+    assert not any("Dum" in r[3] for r in rows)
+    assert (date(2026, 11, 26), 1, "com_11", "34/Kota Sorong", 2, 41000) in rows
+    # known province after the unknown one resets parent
+    assert (date(2026, 11, 26), 1, "com_11", "1/Kota Banda Aceh", 2, 35000) in rows
+    assert not any(r[3] == "34/Kota Banda Aceh" for r in rows)
+    assert aside == [(1, "Dum", 2), (2, "Dum", 1)], aside
+
+
+def test_unknown_province_strict_by_default():
+    try:
+        parse_grid(DUM, 1, "com_11", DUM_IDS)
+        assert False, "unknown province must raise without set_aside"
+    except ShapeError:
+        pass
+
+
 def test_parse_real_fixture():
     rows = parse_grid(load("grid_real.json"), 1, "com_7", REAL_PROVINCES)
     assert len({r[3] for r in rows}) == len(load("grid_real.json")["data"])

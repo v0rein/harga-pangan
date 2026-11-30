@@ -373,6 +373,44 @@ def test_real_dq_check_wired():
         assert snapshot(state) == before
         assert statuses(state)[-1] == "dq_failed" and len(statuses(state)) == 6
 
+def dum_body(n_kota):
+    """payload plus an unknown province 'Dum' holding n_kota kota rows"""
+    def body(t, c, s, e):
+        d = json.loads(payload(t, s))
+        k = s.strftime("%d/%m/%Y")
+        d["data"] += [{"no": "XXXVI", "name": "Dum", "level": 1, k: "50,000"}]
+        d["data"] += [{"no": i, "name": f"Dum {i}", "level": 2, k: "51,000"} for i in range(n_kota)]
+        return json.dumps(d).encode()
+    return body
+
+def test_set_aside_logged_and_run_ok():
+    tmp, state, raw = dirs()
+    def body(t, c, s, e):  # 400 real kota cells, then one unknown province (1 cell): well under 1%
+        d = json.loads(payload(t, s))
+        k = s.strftime("%d/%m/%Y")
+        d["data"] += [{"no": i, "name": f"Kota {i}", "level": 2, k: "37,000"} for i in range(400)]
+        d["data"] += [{"no": "XXXVI", "name": "Dum", "level": 1, k: "50,000"}]
+        return json.dumps(d).encode()
+    with tmp, patched(Env(body=body)):
+        assert cli.run("daily", TODAY, state, raw) == 0
+        st = run_stats(state)[-1]
+        assert st["set_aside_rows"] == 8 and len(st["set_aside"]) == 8, st
+        assert st["set_aside"][0]["name"] == "Dum" and st["set_aside"][0]["level"] == 1
+        assert rows(state, "SELECT count(*) FROM read_parquet('{s}price.parquet') WHERE region_id LIKE '%Dum%'")[0][0] == 0
+        assert statuses(state) == ["ok"]
+
+def test_set_aside_over_threshold_fails():
+    tmp, state, raw = dirs()
+    with tmp:
+        with patched(Env()):
+            assert cli.run("daily", TODAY, state, raw) == 0
+        before = snapshot(state)
+        with patched(Env(body=dum_body(50))):  # 51 of 54 cells per window sit under Dum
+            assert cli.run("daily", TODAY, state, raw) == 2
+        assert snapshot(state) == before
+        assert statuses(state) == ["ok", "source_failed"]
+        assert "set aside" in run_stats(state)[-1]["error"]
+
 def test_raw_write_is_atomic():
     tmp, state, raw = dirs()
     w = (1, "com_7", date(2026, 11, 1), date(2026, 12, 1))

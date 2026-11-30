@@ -30,11 +30,15 @@ class ShapeError(SourceError):
     pass
 
 
-def parse_grid(payload: dict, tier: int, commodity_id: str, province_ids: dict[str, int]) -> list[Obs]:
+def parse_grid(payload: dict, tier: int, commodity_id: str, province_ids: dict[str, int],
+               set_aside: list | None = None) -> list[Obs]:
+    """set_aside=None: an unknown province raises ShapeError. A list: that province row and every kota row
+    under it, up to the next known province, yield no Obs; each appends (level, name, n_price_cells)."""
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise ShapeError("missing 'data' list")
     out: list[Obs] = []
     parent: int | None = None
+    skipping = False  # under an unknown province: a kota must not attach to the previous known one
     for row in payload["data"]:
         if not isinstance(row, dict):
             raise ShapeError(f"row is not an object: {row!r}")
@@ -45,17 +49,25 @@ def parse_grid(payload: dict, tier: int, commodity_id: str, province_ids: dict[s
         if not isinstance(name, str) or level not in (0, 1, 2) or isinstance(level, bool):
             raise ShapeError(f"bad name/level: {name!r}/{level!r}")
         name = name.strip()
+        region: str | None
         if level == 0:
             region = "0"
         elif level == 1:
-            if name not in province_ids:
+            skipping = name not in province_ids
+            if skipping and set_aside is None:
                 raise ShapeError(f"unknown province {name!r}")
-            parent = province_ids[name]
-            region = str(parent)
+            if skipping:
+                region = None
+            else:
+                parent = province_ids[name]
+                region = str(parent)
+        elif skipping:
+            region = None
         else:
             if parent is None:
                 raise ShapeError(f"kota {name!r} before any province row")
             region = f"{parent}/{name}"
+        cells = 0
         for k, v in row.items():
             if k in _STATIC_KEYS or v is None or v == "" or v == "-":
                 continue
@@ -68,7 +80,12 @@ def parse_grid(payload: dict, tier: int, commodity_id: str, province_ids: dict[s
                 d = datetime.strptime(k, "%d/%m/%Y").date()
             except ValueError as e:
                 raise ShapeError(f"bad date key {k!r}") from e
-            out.append((d, tier, commodity_id, region, level, price))
+            if region is None:
+                cells += 1
+            else:
+                out.append((d, tier, commodity_id, region, level, price))
+        if region is None:
+            set_aside.append((level, name, cells))
     return out
 
 
