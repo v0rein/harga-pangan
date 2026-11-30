@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Harga Pangan: selisih harga produsen dan eceran</title>
+<meta name="description" content="Harga eceran dibandingkan harga produsen untuk 21 komoditas pangan, nasional dan per provinsi. Sumber: PIHPS Bank Indonesia.">
+<script>
+/* Set theme before first paint. Stored choice wins, else system preference. */
+(function () {
+  var t = null;
+  try { t = localStorage.getItem('hp-theme'); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+})();
+</script>
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Lewati ke konten</a>
+
+<div id="mode-banner" class="mode-banner" role="note" hidden>
+  Mode contoh: ini data sampel lokal, bukan data terbaru. Hapus <code>?data=sample</code> dari alamat untuk melihat data sebenarnya.
+</div>
+
+<header class="top">
+  <div class="top-main">
+    <p class="kicker">Harga Pangan &middot; PIHPS Bank Indonesia</p>
+    <h1>Dari produsen ke pembeli</h1>
+    <p class="lede">Berapa lebih mahal harga di toko dibanding harga yang diterima produsen? Grafik dan tabel ini menaruh keduanya berdampingan, nasional dan per provinsi.</p>
+  </div>
+  <div class="top-side">
+    <div class="stamp" id="stamp" hidden>
+      <span class="stamp-label">Data per</span>
+      <time id="updated"></time>
+      <span id="stale" class="stale" hidden></span>
+    </div>
+    <button type="button" id="theme" class="btn ghost" aria-pressed="false">Mode gelap</button>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <noscript><p class="alert">Halaman ini membutuhkan JavaScript untuk menampilkan grafik. Data mentah tersedia di tautan unduhan di bagian bawah.</p></noscript>
+
+  <div class="picker">
+    <label for="commodity">Komoditas</label>
+    <select id="commodity" disabled><option>Memuat&hellip;</option></select>
+  </div>
+
+  <div id="alert" class="alert" role="alert" hidden></div>
+  <div id="view" aria-live="polite"></div>
+</main>
+
+<footer class="foot">
+  <!-- Static fallbacks so attribution and downloads still show if index.json fails.
+       Overwritten verbatim from index.json on success. Keep text in sync with the pipeline. -->
+  <p id="attribution" class="attribution">Source: PIHPS Bank Indonesia. Unofficial redistribution; not affiliated. Takedown on request.</p>
+  <div class="dl">
+    <h2>Unduh data</h2>
+    <ul id="downloads">
+      <li><a href="https://github.com/v0rein/harga-pangan/releases/tag/data">Semua berkas unduhan (GitHub Releases)</a></li>
+    </ul>
+  </div>
+  <p class="muted">Data tingkat kota/kabupaten ada di berkas unduhan Parquet di atas, tidak ditampilkan di halaman ini.</p>
+</footer>
+
+<script src="vendor/uPlot.iife.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
