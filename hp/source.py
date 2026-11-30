@@ -1,8 +1,8 @@
 """Fetch and parse PIHPS (Bank Indonesia) price grids into long rows."""
+import http.client
 import json
 import re
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime
@@ -80,13 +80,14 @@ def _get(path: str, params: dict) -> bytes:
         wait = THROTTLE_S - (time.monotonic() - _last_call)
         if wait > 0:
             time.sleep(wait)
-        _last_call = time.monotonic()
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=120) as r:
                 return r.read()
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        except (OSError, http.client.HTTPException) as e:
             err = e
+        finally:
+            _last_call = time.monotonic()
         if attempt < len(BACKOFF_S):
             time.sleep(BACKOFF_S[attempt])
     raise SourceError(f"{path} failed after {len(BACKOFF_S)} retries: {err!r}")
