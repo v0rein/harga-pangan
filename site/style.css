@@ -172,7 +172,9 @@ details.data summary { cursor: pointer; padding: 10px 0; font-size: .9rem; min-h
 .mini thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
 
 /* province section */
-.prov-grid { display: grid; gap: 20px; }
+/* minmax(0, 1fr), not the implicit auto track: an auto track sizes to the table's min-content
+   width and pushes a 390px phone out to ~480px. The column must be allowed to shrink. */
+.prov-grid { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 960px) {
   .prov-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); align-items: start; }
   .prov-panel { position: sticky; top: 16px; }
