@@ -192,6 +192,8 @@ Merge rules:
   - `backfill`: 2018-01-01 → today, chunked by month, skipping a chunk when any raw file for its `(tier, commodity, start, end)` exists
   - Chunk size is a module constant `CHUNK_DAYS_MAX = 31`. `ponytail:` measure it during backfill and raise it if calls stay fast.
 - Flow: fetch all windows (write raw, parse), then `merge`, `check`, and `build_dims`/`build_spread`. If the check passes, `save_state` and `log_run('ok')`. If it fails, log the run as `'dq_failed'`, write only `run_log`, and exit 1. A `SourceError` exits 2 with nothing saved except `run_log`.
+- **Backfill merges per calendar month, not once** (measured 2026-12-01, Task 2 review): a single 26M-row merge gives each key ~90 candidate windows in the `IN_WINDOW` EXISTS, and `open_state` would hold 26M rows in a PK index. Per month that is ~300k obs rows against ~84 windows. `daily` and `monthly` are already small enough to merge in one pass.
+- Backfill does not keep all months in one connection: merge a month, `save_state`, and move on. Peak memory stays at one month plus accumulated `price`.
 
 - [ ] **Step 1: Failing tests:** `test_daily_happy` (exit 0, Parquet files exist), `test_source_failure_saves_nothing` (`fetch_grid` raises on the 3rd chunk, exit 2, `price.parquet` unchanged), `test_backfill_resumes` (pre-created raw file means that chunk's fetch is not called).
 - [ ] **Step 2:** Tests fail.
@@ -212,6 +214,7 @@ Merge rules:
 - `daily.yml`: cron `0 10 * * 1-5` (17:00 WIB) plus `workflow_dispatch`. Steps: pull, run `daily`, then push **only if exit 0** (`run_log` is always pushed, so failures are recorded), then build and deploy the site (Task 7). `monthly.yml`: cron `0 12 1 * *`, `kind=monthly`, `timeout-minutes: 300`.
 - Fallback if Task 0 Step 3 was red: `scripts/daily.ps1` runs the same pull/run/push locally, registered with `schtasks`. No `.yml` cron in that case.
 
+- **Memory check (Task 2 review S3):** `daily` loads the full `price` state (~26M rows) into a table with a composite VARCHAR PK, which builds an ART index. Before Step 2, measure peak RSS of `open_state` locally on the real backfill state. If it is above 8 GB, drop the PK from `price`: Task 3's duplicate check already guards it, and DuckDB's PK index is the memory cost. `ponytail:` the upgrade is partitioned Parquet per year, loading only the windows the run touches.
 - [ ] **Step 1:** Seed both Releases from the finished backfill (`sync.sh push`).
 - [ ] **Step 2:** `gh workflow run daily.yml`, then `gh run watch`. Expected: green, the `data` asset `updated_at` is fresh, and `run_log` has a new `ok` row.
 - [ ] **Step 3:** Commit `ci: daily and monthly runs`.
