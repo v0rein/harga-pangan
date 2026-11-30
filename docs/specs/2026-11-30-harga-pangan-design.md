@@ -105,6 +105,8 @@ Journalists, researchers, students, analysts. They want: download the whole hist
 
 - **Terms verdict (checked 2026-12-01): redistribution allowed with attribution.** PBI No. 12 Tahun 2024 (Kebijakan Data dan Informasi BI), Pasal 21 ayat (4): external parties using data BI disseminates through public channels "harus mencantumkan Bank Indonesia sebagai sumber materi". No clause forbids reuse; the PIHPS site only has a privacy policy. Attribution string stays as above, plus a cite of the regulation in the README. Source: https://www.bi.go.id/id/publikasi/peraturan/Documents/PBI_122024.pdf
 
+- **Reachability verdict (2026-12-01): Actions reaches bi.go.id.** `probe.yml` on ubuntu-latest got HTTP 200 with `"Semua Provinsi"` (run 46470889780). Task 6 uses the Actions cron; the local Task Scheduler fallback is not needed.
+
 ## Left to the builder
 
 - Discover reference endpoints for commodity, region, and tier lists; map BI region IDs.
