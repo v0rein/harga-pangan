@@ -39,15 +39,19 @@ def payload(tier, start):
 CLOCK = datetime(2026, 12, 1, 10, 0, 0)
 
 class Env:
-    """Records fetch_grid calls; fail_on = 1-based call number that raises SourceError."""
-    def __init__(self, fail_on=None):
+    """Records fetch_grid calls; fail_on = 1-based call number that raises SourceError;
+    body(tier, commodity_id, start, end) -> bytes overrides the response."""
+    def __init__(self, fail_on=None, body=None):
         self.calls = []
         self.fail_on = fail_on
+        self.body = body
 
     def fetch(self, tier, commodity_id, start, end):
         self.calls.append((tier, commodity_id, start, end))
         if self.fail_on == len(self.calls):
             raise SourceError("boom")
+        if self.body:
+            return self.body(tier, commodity_id, start, end)
         return payload(tier, start)
 
     def now(self):  # one clock for every Env, so two runs never share a raw file name
@@ -226,6 +230,165 @@ def test_exit_codes():
             hp.source.fetch_refs = no_refs
             assert cli.run("daily", TODAY, state, raw) == 2
             assert env.calls == []
+
+EMPTY = b'{"data": []}'
+PARQUETS = ("price", "price_revision", "spread")
+
+def snapshot(state):
+    return {n: (state / f"{n}.parquet").read_bytes() for n in PARQUETS}
+
+def run_stats(state):
+    return [json.loads(r[0]) for r in rows(state, "SELECT stats FROM read_parquet('{s}run_log.parquet') ORDER BY started_at")]
+
+def n_withdrawn(state):
+    return rows(state, "SELECT count(*) FROM read_parquet('{s}price.parquet') WHERE withdrawn")[0][0]
+
+def test_empty_window_with_prior_state_fails():
+    tmp, state, raw = dirs()
+    with tmp:
+        with patched(Env()):
+            assert cli.run("daily", TODAY, state, raw) == 0
+        before = snapshot(state)
+        env = Env(body=lambda t, c, s, e: EMPTY if (t, c) == (2, "com_8") else payload(t, s))
+        with patched(env):
+            assert cli.run("daily", TODAY, state, raw) == 2
+        assert snapshot(state) == before
+        assert n_withdrawn(state) == 0
+        assert statuses(state) == ["ok", "source_failed"]
+        assert "t2_com_8" in run_stats(state)[-1]["error"]
+
+def test_empty_window_without_prior_state_ok():
+    tmp, state, raw = dirs()
+    today = date(2018, 2, 10)
+    s, e = date(2018, 1, 1), date(2018, 1, 31)
+    hole = (1, "com_7", s, e)
+    env = Env(body=lambda t, c, st, en: EMPTY if (t, c, st, en) == hole else payload(t, st))
+    with tmp:
+        with patched(env):
+            assert cli.run("backfill", today, state, raw) == 0
+        assert run_stats(state)[-1]["empty_windows"] == 1
+        # the empty body never satisfies the resume check
+        assert not cli._archived(raw, hole)
+        assert cli._archived(raw, (1, "com_8", s, e))
+        env2 = Env(body=env.body)
+        with patched(env2):
+            assert cli.run("backfill", today, state, raw) == 0
+        assert env2.calls == [hole], env2.calls
+        assert run_stats(state)[-1]["empty_windows"] == 1
+        # once BI serves data, it is fetched and finally archived
+        env3 = Env()
+        with patched(env3):
+            assert cli.run("backfill", today, state, raw) == 0
+        assert env3.calls == [hole] and cli._archived(raw, hole)
+        assert run_stats(state)[-1]["empty_windows"] == 0  # key present on a clean run too
+
+def test_partial_month_resume_merges_only_missing_windows():
+    tmp, state, raw = dirs()
+    today = date(2018, 1, 31)
+    with tmp:
+        with patched(Env()):
+            assert cli.run("backfill", today, state, raw) == 0
+        for f in raw.rglob("t[34]_*.json.gz"):  # tiers 1,2 stay archived; 3,4 must be re-fetched
+            f.unlink()
+        env = Env()
+        with patched(env):
+            assert cli.run("backfill", today, state, raw) == 0
+        assert sorted({c[0] for c in env.calls}) == [3, 4] and len(env.calls) == 4
+        assert n_withdrawn(state) == 0
+        assert rows(state, "SELECT count(*) FROM read_parquet('{s}price.parquet')")[0][0] == 24
+
+def test_unexpected_error_logs_and_exits_2():
+    tmp, state, raw = dirs()
+    def boom(con, obs, windows, fetched_at):
+        raise ValueError("duplicate key in obs")
+    with tmp:
+        with patched(Env()):
+            assert cli.run("daily", TODAY, state, raw) == 0
+        before = snapshot(state)
+        with patched(Env(), merge=boom):
+            assert cli.run("daily", TODAY, state, raw) == 2
+        assert snapshot(state) == before
+        assert statuses(state) == ["ok", "error"]
+        assert "ValueError" in run_stats(state)[-1]["error"]
+
+def test_base_exceptions_propagate():
+    tmp, state, raw = dirs()
+    def ctrl_c(*a):
+        raise KeyboardInterrupt
+    with tmp, patched(Env(), merge=ctrl_c):
+        try:
+            cli.run("daily", TODAY, state, raw)
+        except KeyboardInterrupt:
+            return
+        raise AssertionError("KeyboardInterrupt was swallowed")
+
+def test_source_failure_mid_backfill_keeps_earlier_months():
+    tmp, state, raw = dirs()
+    with tmp, patched(Env(fail_on=2 * 8 + 1)):  # first call of month 3
+        assert cli.run("backfill", date(2018, 3, 15), state, raw) == 2
+        got = rows(state, "SELECT DISTINCT date_trunc('month', date) FROM read_parquet('{s}price.parquet')")
+        assert len(got) == 2, got
+        assert statuses(state) == ["source_failed"]
+        assert not (raw / "2018-03").exists()
+
+def test_bad_json_body_exits_2():
+    tmp, state, raw = dirs()
+    with tmp:
+        with patched(Env()):
+            assert cli.run("daily", TODAY, state, raw) == 0
+        before = snapshot(state)
+        with patched(Env(body=lambda *a: b"<html>maintenance</html>")):
+            assert cli.run("daily", TODAY, state, raw) == 2
+        assert snapshot(state) == before
+        assert statuses(state) == ["ok", "source_failed"]
+
+def test_backfill_all_archived_empty_state_fails():
+    tmp, state, raw = dirs()
+    today = date(2018, 1, 31)
+    with tmp:
+        with patched(Env()):
+            assert cli.run("backfill", today, state, raw) == 0
+        for f in state.glob("*.parquet"):
+            f.unlink()
+        env = Env()
+        with patched(env):
+            assert cli.run("backfill", today, state, raw) == 2
+        assert env.calls == []
+        assert sorted(p.name for p in state.iterdir()) == ["run_log.parquet"]
+        assert statuses(state) == ["source_failed"]
+
+def test_real_dq_check_wired():
+    tmp, state, raw = dirs()
+    with tmp:
+        for _ in range(5):  # real hp.dq.check, never patched
+            with patched(Env()):
+                assert cli.run("daily", TODAY, state, raw) == 0
+        before = snapshot(state)
+        def national_only(t, c, s, e):
+            d = json.loads(payload(t, s))
+            d["data"] = d["data"][:1]
+            return json.dumps(d).encode()
+        with patched(Env(body=national_only)):  # 8 rows < 0.8 x median 24
+            assert cli.run("daily", TODAY, state, raw) == 1
+        assert snapshot(state) == before
+        assert statuses(state)[-1] == "dq_failed" and len(statuses(state)) == 6
+
+def test_raw_write_is_atomic():
+    tmp, state, raw = dirs()
+    w = (1, "com_7", date(2026, 11, 1), date(2026, 12, 1))
+    real = gzip.compress
+    def die(b):
+        raise OSError("disk full")
+    with tmp:
+        gzip.compress = die
+        try:
+            cli._write_raw(raw, w, CLOCK, b"x")
+        except OSError:
+            pass
+        finally:
+            gzip.compress = real
+        assert not cli._archived(raw, w)
+        assert list(raw.rglob("*")) == [raw / "2026-11"], list(raw.rglob("*"))  # no tmp debris
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

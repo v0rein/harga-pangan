@@ -60,12 +60,26 @@ def _archived(raw_dir: Path, w: store.Window) -> bool:
     return d.is_dir() and any(d.glob(f"{_stem(w)}_*.json.gz"))
 
 
-def _write_raw(raw_dir: Path, w: store.Window, fetched_at: datetime, body: bytes) -> None:
+def _write_raw(raw_dir: Path, w: store.Window, fetched_at: datetime, body: bytes, suffix: str = ".json.gz") -> None:
+    """tmp + os.replace: a kill mid-write never leaves a truncated file under a name `_archived` counts.
+    Only `.json.gz` counts as archived; the diagnostic `.empty.gz` (zero-obs body) deliberately does not."""
     d = _raw_folder(raw_dir, w)
     d.mkdir(parents=True, exist_ok=True)
-    with open(d / f"{_stem(w)}_{fetched_at:%Y%m%dT%H%M%S}.json.gz", "xb") as f:  # "xb": never overwrite
-        f.write(gzip.compress(body))
+    final = d / f"{_stem(w)}_{fetched_at:%Y%m%dT%H%M%S}{suffix}"
+    tmp = d / f".{final.name}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(gzip.compress(body))
+        # ponytail: exists-check + replace is not race-free against a second writer; one process runs at a time.
+        if final.exists():  # never overwrite
+            raise FileExistsError(final)
+        os.replace(tmp, final)
+    finally:
+        tmp.unlink(missing_ok=True)
 
+def _live_rows(con, w: store.Window) -> int:
+    return con.execute("SELECT count(*) FROM price WHERE tier = ? AND commodity_id = ? AND NOT withdrawn "
+                       "AND date BETWEEN ? AND ?", [w[0], w[1], w[2], w[3]]).fetchone()[0]
 
 def _write_tables(con, state_dir: Path, names) -> None:
     """Parquet per table via tmp + rename; a COPY failure leaves existing files untouched."""
@@ -91,17 +105,19 @@ def _fail(con, kind, started, rows, status, stats, state_dir, message) -> None:
 
 
 def run(kind: str, today: date, state_dir: Path, raw_dir: Path) -> int:
-    """Exit code: 0 ok, 1 DQ failed, 2 source failed."""
+    """Exit code: 0 ok, 1 DQ failed, 2 run did not complete (source failure or unexpected error)."""
     state_dir, raw_dir = Path(state_dir), Path(raw_dir)
-    spans = _spans(kind, today)
     started = _now()
-    con = store.open_state(state_dir)
-    stats = {"windows": 0, "months": 0, "skipped_chunks": 0, "new": 0, "revised": 0, "withdrawn": 0, "restored": 0}
+    con = None
+    stats = {"windows": 0, "months": 0, "skipped_chunks": 0, "empty_windows": 0,
+             "new": 0, "revised": 0, "withdrawn": 0, "restored": 0}
     total_rows = 0
     # backfill saves state after every month and archives raw only after that save. A resume skips archived
     # chunks, so raw must never be ahead of saved state. daily/monthly save once, at the end.
     per_month = kind == "backfill"
     try:
+        spans = _spans(kind, today)
+        con = store.open_state(state_dir)
         refs = source.fetch_refs()
         provinces = {p["name"]: int(p["id"]) for p in refs["provinces"]}
         pairs = [(int(t), c["id"]) for t, cs in sorted(refs["commodities"].items(), key=lambda x: int(x[0]))
@@ -116,14 +132,23 @@ def run(kind: str, today: date, state_dir: Path, raw_dir: Path) -> int:
             for w in todo:
                 body = source.fetch_grid(*w)
                 fetched_at = _now()
-                if per_month:
-                    held.append((w, fetched_at, body))
-                else:
+                if not per_month:
                     _write_raw(raw_dir, w, fetched_at, body)
                 try:
                     chunk = source.parse_grid(json.loads(body), w[0], w[1], provinces)
                 except ValueError as ex:  # json.JSONDecodeError
                     raise source.ShapeError(f"{_stem(w)}: invalid JSON") from ex
+                if chunk:
+                    if per_month:
+                        held.append((w, fetched_at, body))
+                else:
+                    stats["empty_windows"] += 1
+                    if per_month:  # kept for diagnosis; `.empty.gz` never satisfies the resume check
+                        _write_raw(raw_dir, w, fetched_at, body, ".empty.gz")
+                    live = _live_rows(con, w)
+                    if live:  # an empty body would withdraw every key in the window
+                        raise source.ShapeError(
+                            f"{_stem(w)}: source returned no rows but price holds {live} live rows")
                 obs += chunk
                 print(f"t{w[0]} {w[1]} {s}..{e} rows={len(chunk)}", flush=True)
             for k, v in store.merge(con, obs, todo, _now()).items():
@@ -140,23 +165,33 @@ def run(kind: str, today: date, state_dir: Path, raw_dir: Path) -> int:
                 store.save_state(con, state_dir)
                 for w, fetched_at, body in held:
                     _write_raw(raw_dir, w, fetched_at, body)
-    except source.SourceError as ex:
-        _fail(con, kind, started, total_rows, "source_failed", stats, state_dir, str(ex))
+
+        if total_rows == 0 and con.execute("SELECT count(*) FROM price").fetchone()[0] == 0:
+            # e.g. state deleted but raw kept: every chunk skipped, nothing fetched, nothing to publish
+            raise source.SourceError(f"{kind} fetched 0 rows and price is empty: refusing to save an empty dataset")
+        problems = [] if per_month else dq.check(con, total_rows, kind)
+        if problems:
+            stats["dq"] = problems
+            _fail(con, kind, started, total_rows, "dq_failed", stats, state_dir, "; ".join(problems))
+            return DQ_FAILED
+        spread.build_dims(con, refs)
+        spread.build_spread(con)
+        stats["unpaired"] = spread.unpaired_commodities(con)
+        dq.log_run(con, kind, started, total_rows, "ok", stats)
+        store.save_state(con, state_dir)
+        _write_tables(con, state_dir, DERIVED)
+        return OK
+    except Exception as ex:  # KeyboardInterrupt/SystemExit are BaseException: they propagate
+        src = isinstance(ex, source.SourceError)
+        status, msg = ("source_failed", str(ex)) if src else ("error", repr(ex))
+        if con is None:  # state never opened: nowhere to log
+            print(f"ERROR: {msg}", file=sys.stderr)
+        else:
+            try:
+                _fail(con, kind, started, total_rows, status, stats, state_dir, msg)
+            except Exception as ex2:
+                print(f"ERROR: could not write run_log: {ex2!r}", file=sys.stderr)
         return SOURCE_FAILED
-
-    problems = [] if per_month else dq.check(con, total_rows, kind)
-    if problems:
-        stats["dq"] = problems
-        _fail(con, kind, started, total_rows, "dq_failed", stats, state_dir, "; ".join(problems))
-        return DQ_FAILED
-    spread.build_dims(con, refs)
-    spread.build_spread(con)
-    stats["unpaired"] = spread.unpaired_commodities(con)
-    dq.log_run(con, kind, started, total_rows, "ok", stats)
-    store.save_state(con, state_dir)
-    _write_tables(con, state_dir, DERIVED)
-    return OK
-
 
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m hp.cli")
