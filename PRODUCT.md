@@ -41,7 +41,7 @@ It is also the only one that keeps a revision log when Bank Indonesia changes a 
 
 ## Capabilities and Constraints
 
-- 21 commodities (`com_1` to `com_21`), 34 provinces, about 108 cities and regencies, 4 market tiers: 1 Pasar Tradisional, 2 Pasar Modern, 3 Pedagang Besar, 4 Produsen.
+- 21 commodities (`com_1` to `com_21`), 34 provinces, 170 cities and regencies, 4 market tiers: 1 Pasar Tradisional, 2 Pasar Modern, 3 Pedagang Besar, 4 Produsen.
 - Region ids are Bank Indonesia's own, not BPS or Kemendagri codes.
 - **Zero cost, indefinitely.** Only free tiers: Actions, Release assets, Pages. No server, no database, no paid service.
 - **Only dependency beyond the Python standard library is `duckdb`.**
@@ -56,9 +56,9 @@ It is also the only one that keeps a revision log when Bank Indonesia changes a 
 
 ## Evidence on Hand
 
-- Measured on the 2026-11 live run: 172,603 price rows over 30 days, 20,900 spread rows, all 21 commodities with a producer comparison.
-- Measured retail-below-producer rate: 0% of national rows, 8.6% of province rows, 11.3% of city rows.
-- Full 2018-to-today backfill: in progress at the time of writing. Coverage and row counts are not yet known and must not be stated before they are measured.
+- Measured on the full published archive (2026-12-01): 17,248,329 price rows, 2018-01-01 to 2026-11-30, 107 months; 2,045,336 spread rows from 2018-03-26 (producer tier starts ~12 weeks after the others). All 21 commodities have a producer comparison.
+- Retail-below-producer rate across the full history: 0.6% national, 6.9% province, 8.7% city. (An earlier 30-day sample read 0% / 8.6% / 11.3%.)
+- Backfill set aside 12 price cells: a spurious 35th "province" `Dum` (a Sorong market) that PIHPS emitted for six commodities in Dec 2021. Kept in the raw archive, excluded from `price`, logged in `run_log`.
 - There are no users, testimonials, citations or press yet. Never fabricate any.
 
 ## Product Principles
