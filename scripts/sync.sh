@@ -20,10 +20,16 @@ die() { echo "sync.sh: $*" >&2; exit 1; }
 # Release id for a tag: prints the id, prints nothing on a confirmed 404, dies on anything else
 # (auth, network, 5xx, unparsable). Never guess "absent" from error text.
 release_id() {
-  local out status
+  local out first status
   out=$(gh api -i "repos/{owner}/{repo}/releases/tags/$1" 2>/dev/null) || true
-  status=$(printf '%s
-' "$out" | head -n1 | tr -d '' | awk '{print $2}')
+  # Pure bash, no pipe: `printf | head -n1` makes head exit on the first line, and with
+  # `set -o pipefail` that SIGPIPE fails the whole script on Linux (it did on the first
+  # Actions run; Git Bash on Windows tolerated it).
+  first=${out%%$'
+'*}        # first line, e.g. "HTTP/2.0 404 Not Found"
+  first=${first%$''}        # strip CR
+  status=${first#* }          # drop "HTTP/x.y "
+  status=${status%% *}        # keep the code
   case $status in
     200) gh api "repos/{owner}/{repo}/releases/tags/$1" --jq .id ;;
     404) return 0 ;;
