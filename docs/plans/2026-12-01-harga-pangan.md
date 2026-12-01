@@ -215,6 +215,7 @@ Merge rules:
 - Fallback if Task 0 Step 3 was red: `scripts/daily.ps1` runs the same pull/run/push locally, registered with `schtasks`. No `.yml` cron in that case.
 
 - **Memory check (Task 2 review S3):** `daily` loads the full `price` state (~26M rows) into a table with a composite VARCHAR PK, which builds an ART index. Before Step 2, measure peak RSS of `open_state` locally on the real backfill state. If it is above 8 GB, drop the PK from `price`: Task 3's duplicate check already guards it, and DuckDB's PK index is the memory cost. `ponytail:` the upgrade is partitioned Parquet per year, loading only the windows the run touches.
+- **Memory measured 2026-12-01:** `open_state` on the full 17,248,329-row state peaks at 3.15 GB working set, loads in ~70s. Under the 8 GB ceiling, so the `price` PK stays; do not drop it. Fits a 16 GB Actions runner comfortably.
 - [ ] **Step 1:** Seed both Releases from the finished backfill (`sync.sh push`).
 - [ ] **Step 2:** `gh workflow run daily.yml`, then `gh run watch`. Expected: green, the `data` asset `updated_at` is fresh, and `run_log` has a new `ok` row.
 - [ ] **Step 3:** Commit `ci: daily and monthly runs`.
